@@ -1,0 +1,31 @@
+name: Sync board
+
+on:
+  schedule:
+    - cron: "23 * * * *" # every hour
+  workflow_dispatch:
+    inputs:
+      since:
+        description: "Look at PRs/issues updated since (YYYY-MM-DD); default: 2 days ago"
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: board-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Sync project "Lavoro"
+        env:
+          GH_TOKEN: ${{ secrets.BOARD_TOKEN }}
+          SINCE: ${{ inputs.since }}
+        run: python sync.py ${SINCE:+--since "$SINCE"}
