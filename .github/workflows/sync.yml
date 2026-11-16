@@ -9,7 +9,8 @@ on:
         description: "Look at PRs/issues updated since (YYYY-MM-DD); default: 2 days ago"
         required: false
 
-permissions: {}
+permissions:
+  contents: read
 
 concurrency:
   group: board-sync
