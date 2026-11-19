@@ -10,13 +10,13 @@ Keeps the GitHub Project **Lavoro** (users/MihaelaAghirculesei/projects/2) in sy
 - moves closed items to *Erledigt* (bots: *Erledigt – Updates*) with the closing date,
 - renumbers *Reihenfolge* (done groups newest first).
 
-### Neu eingegangen
+### What is new
 
-Everything a run adds lands in the status *Neu eingegangen* (view **Neu**), so the latest
-additions are always visible in one place. The next run that adds something first moves the
-previous batch to its real status: open PRs/issues to *Kann warten*, problems to *Sofort*
-(high/critical alerts, red CI) or *Kann warten*, closed items to *Erledigt* / *Erledigt – Updates*.
-A run that adds nothing leaves the group as it is. Inside the group, urgent items come first.
+Everything a run adds gets the flag **Eingang: Neu**; the view **Neu** shows exactly those items.
+Status always holds the real state (open PRs/issues: *Kann warten*; high/critical alerts and red
+CI: *Sofort*; other alerts: *Kann warten*; closed: *Erledigt* / *Erledigt – Updates*), so new
+items also show up in *Offen*, *Sofort* and *Erledigt*. The next run that adds something clears
+the flag of the previous batch first; a run that adds nothing leaves it.
 
 Superseded bot PRs (closed without merge) are skipped. *Review* is never filled in automatically.
 
