@@ -1,13 +1,16 @@
 """Keep GitHub Project 2 "Lavoro" in sync with the owner's repositories.
 
-Runs hourly from GitHub Actions. It
-  1. adds PRs and issues updated since --since that are not on the board yet,
-  2. fills Status, Projekt, Typ, Offen, Abgeschlossen and Anmerkung,
-  3. moves closed items to "Erledigt" (bots: "Erledigt - Updates") with a closing date,
-  4. turns open problems into draft items, one per finding, and closes them once resolved:
-     Dependabot and code-scanning alerts, failing CI on the default branch, workflows
-     disabled for inactivity (each draft carries a hidden "board-sync:<key>" marker),
-  5. renumbers Reihenfolge (done groups newest first; open items without a number go last).
+Runs hourly from GitHub Actions (or by hand: Actions -> Sync board -> Run workflow). It
+  1. finds what is new: PRs and issues updated since --since that are not on the board yet,
+     and open problems (Dependabot and code-scanning alerts, failing CI on the default
+     branch, workflows disabled for inactivity), one draft per problem, each carrying a
+     hidden "board-sync:<key>" marker,
+  2. if anything is new, moves the previous batch out of "Neu eingegangen" to its real
+     status, then puts the new items there (so that group always shows the latest additions),
+  3. fills Projekt, Typ, Offen, Abgeschlossen and Anmerkung,
+  4. moves closed items to "Erledigt" (bots: "Erledigt - Updates") and closes problem
+     drafts once the problem is gone,
+  5. renumbers Reihenfolge (done groups newest first; urgent items first in "Neu eingegangen").
 
 Closed-but-unmerged PRs opened by bots (superseded Dependabot PRs) are not added.
 Review is never written: it needs a human-written text.
@@ -26,6 +29,7 @@ import time
 OWNER = "MihaelaAghirculesei"
 PROJECT_NUMBER = 2
 DONE, DONE_BOT = "Erledigt", "Erledigt – Updates"
+NEW = "Neu eingegangen"  # holds the additions of the latest run that added something
 OPEN_STATUSES = ["Sofort", "In Arbeit", "Kann warten", "Blockiert"]
 
 PROJEKT = {
@@ -110,8 +114,10 @@ def load_items():
 def search_updated(since):
     q = """query($q:String!,$after:String){search(query:$q,type:ISSUE,first:100,after:$after){
       pageInfo{hasNextPage endCursor} nodes{__typename
-        ... on PullRequest{id number title state createdAt mergedAt closedAt author{__typename} repository{name isArchived}}
-        ... on Issue{id number title state createdAt closedAt author{__typename} repository{name isArchived}}}}}"""
+        ... on PullRequest{id number title state createdAt mergedAt closedAt author{__typename} repository{name isArchived}
+          projectItems(first:20,includeArchived:true){nodes{project{number}}}}
+        ... on Issue{id number title state createdAt closedAt author{__typename} repository{name isArchived}
+          projectItems(first:20,includeArchived:true){nodes{project{number}}}}}}}"""
     found, after = [], None
     while True:
         kw = {"q": f"user:{OWNER} updated:>={since}"}
@@ -231,112 +237,152 @@ def main():
             v = "{text:" + json.dumps(value, ensure_ascii=False) + "}"
         return f'updateProjectV2ItemFieldValue(input:{{projectId:"{pid}",itemId:"{item_id}",fieldId:"{f["id"]}",value:{v}}}){{clientMutationId}}'
 
+
+    def clear(item_id, field):
+        return (f'clearProjectV2ItemFieldValue(input:{{projectId:"{pid}",itemId:"{item_id}",'
+                f'fieldId:"{fields[field]["id"]}"}}){{clientMutationId}}')
+
+    def is_bot(c):
+        return bool(c.get("author")) and c["author"]["__typename"] == "Bot"
+
     items = load_items()
     on_board = {i["content"].get("id") for i in items}
     updates = []
+    findings, scanned = ({}, set()) if a.skip_scan else scan_problems()
+    drafts = {}
+    for i in items:
+        m = MARK.search(i["content"].get("body") or "")
+        if i["content"].get("__typename") == "DraftIssue" and m:
+            drafts[m.group(1)] = i
 
-    # 1-2. add what is missing
+    def target(i):
+        """Where an item belongs once it leaves "Neu eingegangen"."""
+        c = i["content"]
+        if c.get("__typename") in ("PullRequest", "Issue"):
+            if c.get("state", "OPEN") != "OPEN":
+                return DONE_BOT if is_bot(c) else DONE
+            return "Kann warten"
+        m = MARK.search(c.get("body") or "")
+        if m and m.group(1) in findings:
+            return findings[m.group(1)]["status"]
+        if m and i.get("Abgeschlossen"):
+            return DONE
+        return "Kann warten"
+
+    # 1. collect arrivals: PRs/issues not on the board yet ...
     new = []
     for n in search_updated(a.since):
-        if n["id"] in on_board:
+        # the board's item listing sometimes leaves items out, so also ask the PR/issue itself
+        if n["id"] in on_board or any(p["project"]["number"] == PROJECT_NUMBER for p in n["projectItems"]["nodes"]):
             continue
-        bot = n["author"] and n["author"]["__typename"] == "Bot"
+        bot = is_bot(n)
         is_pr = n["__typename"] == "PullRequest"
         closed = n["state"] != "OPEN"
         done = (n.get("mergedAt") if is_pr else n["closedAt"]) or ""
         if closed and (not done or done[:10] < a.since):
             continue  # unmerged PR, or closed before the window
         repo = n["repository"]["name"]
-        vals = {"Typ": typ(n["title"], bot), "Offen": n["createdAt"][:10]}
+        vals = {"Status": NEW, "Typ": typ(n["title"], bot), "Offen": n["createdAt"][:10]}
         if repo in PROJEKT:
             vals["Projekt"] = PROJEKT[repo]
         if closed:
             d = done[:10]
-            vals.update(Status=DONE_BOT if bot else DONE, Abgeschlossen=d,
+            vals.update(Abgeschlossen=d,
                         Anmerkung=f"Fatto – #{n['number']} {'fusa' if is_pr else 'chiusa'} – nessuna dipendenza – {dmy(d)}")
         else:
-            vals.update(Status="Kann warten",
-                        Anmerkung=f"Aperto – da valutare (aggiunto automaticamente) – Responsabile: Mihaela – {dmy(today)}")
+            vals.update(Anmerkung=f"Nuovo – da valutare (aggiunto automaticamente) – Responsabile: Mihaela – {dmy(today)}")
         new.append((n, vals))
-        print(f"ADD  {repo}#{n['number']} -> {vals['Status']}: {n['title'][:70]}")
+        print(f"ADD  {repo}#{n['number']}: {n['title'][:70]}")
 
+    # ... and problems that are new or came back
+    def problem_note(f):
+        step = "da sistemare subito" if f["status"] == "Sofort" else "da sistemare"
+        return f"Nuovo – {step} (trovato automaticamente) – Responsabile: Mihaela – {dmy(today)}"
+
+    fresh, back = [], []
+    for key, f in findings.items():
+        i = drafts.get(key)
+        if i is None:
+            print(f"NEW  {f['title'][:80]}")
+            fresh.append(f)
+        elif (i.get("Status") or "").startswith("Erledigt"):
+            print(f"BACK {f['title'][:80]}")
+            back.append((i, f))
+        if i is not None and i["content"]["title"] != f["title"]:
+            updates.append(f'updateProjectV2DraftIssue(input:{{draftIssueId:"{i["content"]["id"]}",'
+                           f'title:{json.dumps(f["title"], ensure_ascii=False)}}}){{clientMutationId}}')
+
+    # 2. arrivals replace the previous batch: last run's items move to their real status
+    if new or fresh or back:
+        for i in items:
+            if i.get("Status") == NEW:
+                want = target(i)
+                print(f"SORT -> {want}: {(i['content'].get('title') or '')[:70]}")
+                updates.append(setv(i["id"], "Status", want))
+                if want == DONE and not i.get("Abgeschlossen"):
+                    updates.append(setv(i["id"], "Abgeschlossen", today))
+                    i["Abgeschlossen"] = today
+                i.update(Status=want, Reihenfolge=None)
+
+    # 3. put the arrivals on the board, all in "Neu eingegangen"
     added = mutate([f'addProjectV2ItemById(input:{{projectId:"{pid}",contentId:"{n["id"]}"}}){{item{{id}}}}' for n, _ in new])
     for (n, vals), res in zip(new, added):
         iid = res["item"]["id"]
         updates += [setv(iid, k, v) for k, v in vals.items()]
         items.append({"id": iid, "content": n, **vals})
+    made = mutate([f'addProjectV2DraftIssue(input:{{projectId:"{pid}",title:{json.dumps(f["title"], ensure_ascii=False)},'
+                   f'body:{json.dumps(f["body"], ensure_ascii=False)}}}){{projectItem{{id}}}}' for f in fresh])
+    for f, res in zip(fresh, made):
+        iid = res["projectItem"]["id"]
+        vals = {"Status": NEW, "Typ": f["typ"], "Offen": today, "Projekt": PROJEKT[f["repo"]], "Anmerkung": problem_note(f)}
+        updates += [setv(iid, k, v) for k, v in vals.items()]
+        items.append({"id": iid, "content": {"__typename": "DraftIssue", "body": f["body"]}, **vals})
+    for i, f in back:
+        updates += [setv(i["id"], "Status", NEW), setv(i["id"], "Offen", today),
+                    setv(i["id"], "Anmerkung", problem_note(f)), clear(i["id"], "Abgeschlossen")]
+        i.update(Status=NEW, Abgeschlossen=None, Reihenfolge=None)
 
-    # 3. reconcile items already on the board
+    # 4. close what is done; items in "Neu eingegangen" keep their place until the next batch
+    fresh_ids = {n["id"] for n, _ in new}
     for i in items:
         c = i["content"]
         if c.get("__typename") not in ("PullRequest", "Issue") or c.get("state", "OPEN") == "OPEN":
             continue
-        if c["id"] in {n["id"] for n, _ in new}:
+        if c["id"] in fresh_ids:
             continue
-        bot = c["author"] and c["author"]["__typename"] == "Bot"
-        want = DONE_BOT if bot else DONE
+        want = DONE_BOT if is_bot(c) else DONE
         d = (c.get("mergedAt") or c["closedAt"])[:10]
-        if i.get("Status") != want:
+        if i.get("Status") not in (want, NEW):
             print(f"MOVE {i.get('Status')!r} -> {want}: {c['title'][:70]}")
             updates.append(setv(i["id"], "Status", want))
-            if not (i.get("Status") or "").startswith("Erledigt"):
-                merged = c.get("mergedAt")
-                updates.append(setv(i["id"], "Anmerkung", f"Fatto – {'fusa' if merged else 'chiusa'} – nessuna dipendenza – {dmy(d)}"))
             i["Status"] = want
         if not i.get("Abgeschlossen"):
-            updates.append(setv(i["id"], "Abgeschlossen", d))
+            merged = c.get("mergedAt")
+            updates += [setv(i["id"], "Abgeschlossen", d),
+                        setv(i["id"], "Anmerkung", f"Fatto – {'fusa' if merged else 'chiusa'} – nessuna dipendenza – {dmy(d)}")]
             i["Abgeschlossen"] = d
-
-    # 4. open problems as draft items
-    if not a.skip_scan:
-        findings, scanned = scan_problems()
-        drafts = {}
-        for i in items:
-            m = MARK.search(i["content"].get("body") or "")
-            if i["content"].get("__typename") == "DraftIssue" and m:
-                drafts[m.group(1)] = i
-        note = f"Aperto – da sistemare (trovato automaticamente) – Responsabile: Mihaela – {dmy(today)}"
-        fresh = []
-        for key, f in findings.items():
-            i = drafts.get(key)
-            if i is None:
-                print(f"NEW  {f['status']}: {f['title'][:80]}")
-                fresh.append(f)
-                continue
-            if (i.get("Status") or "").startswith("Erledigt"):
-                print(f"BACK {f['status']}: {f['title'][:80]}")
-                updates += [setv(i["id"], "Status", f["status"]), setv(i["id"], "Offen", today),
-                            setv(i["id"], "Anmerkung", note),
-                            f'clearProjectV2ItemFieldValue(input:{{projectId:"{pid}",itemId:"{i["id"]}",'
-                            f'fieldId:"{fields["Abgeschlossen"]["id"]}"}}){{clientMutationId}}']
-                i.update(Status=f["status"], Abgeschlossen=None, Reihenfolge=None)
-            if i["content"]["title"] != f["title"]:
-                updates.append(f'updateProjectV2DraftIssue(input:{{draftIssueId:"{i["content"]["id"]}",'
-                               f'title:{json.dumps(f["title"], ensure_ascii=False)}}}){{clientMutationId}}')
-        made = mutate([f'addProjectV2DraftIssue(input:{{projectId:"{pid}",title:{json.dumps(f["title"], ensure_ascii=False)},'
-                       f'body:{json.dumps(f["body"], ensure_ascii=False)}}}){{projectItem{{id}}}}' for f in fresh])
-        for f, res in zip(fresh, made):
-            iid = res["projectItem"]["id"]
-            vals = {"Status": f["status"], "Typ": f["typ"], "Offen": today, "Projekt": PROJEKT[f["repo"]],
-                    "Anmerkung": note}
-            updates += [setv(iid, k, v) for k, v in vals.items()]
-            items.append({"id": iid, "content": {}, **vals})
-        for key, i in drafts.items():
-            prefix = ":".join(key.split(":")[:2])
-            if key in findings or prefix not in scanned or (i.get("Status") or "").startswith("Erledigt"):
-                continue
-            print(f"DONE resolved: {i['content']['title'][:70]}")
-            updates += [setv(i["id"], "Status", DONE), setv(i["id"], "Abgeschlossen", today),
-                        setv(i["id"], "Anmerkung", f"Fatto – risolto (verificato automaticamente) – nessuna dipendenza – {dmy(today)}")]
-            i.update(Status=DONE, Abgeschlossen=today)
+    for key, i in drafts.items():
+        prefix = ":".join(key.split(":")[:2])
+        if key in findings or prefix not in scanned or i.get("Abgeschlossen") or (i.get("Status") or "").startswith("Erledigt"):
+            continue
+        print(f"DONE resolved: {i['content']['title'][:70]}")
+        if i.get("Status") != NEW:
+            updates.append(setv(i["id"], "Status", DONE))
+            i["Status"] = DONE
+        updates += [setv(i["id"], "Abgeschlossen", today),
+                    setv(i["id"], "Anmerkung", f"Fatto – risolto (verificato automaticamente) – nessuna dipendenza – {dmy(today)}")]
+        i["Abgeschlossen"] = today
 
     # 5. renumber
+    rank = {"Sofort": 0, "In Arbeit": 1, "Kann warten": 2, "Blockiert": 3, DONE: 4, DONE_BOT: 5}
     groups = {}
     for i in items:
         groups.setdefault(i.get("Status"), []).append(i)
     for st, g in groups.items():
         if st in (DONE, DONE_BOT):
             g.sort(key=lambda i: (i.get("Abgeschlossen") or "", -(i.get("Reihenfolge") or 0)), reverse=True)
+        elif st == NEW:  # urgent first, then open, then already done
+            g.sort(key=lambda i: (rank.get(target(i), 2), i.get("Reihenfolge") is None, i.get("Reihenfolge") or 0))
         elif st in OPEN_STATUSES:
             g.sort(key=lambda i: (i.get("Reihenfolge") is None, i.get("Reihenfolge") or 0))
         else:
@@ -344,8 +390,9 @@ def main():
         for k, i in enumerate(g, 1):
             if i.get("Reihenfolge") != k:
                 updates.append(setv(i["id"], "Reihenfolge", k))
+                i["Reihenfolge"] = k
 
-    print(f"{len(new)} added, {len(updates)} field writes{' (dry run)' if DRY else ''}")
+    print(f"{len(new) + len(fresh) + len(back)} new, {len(updates)} field writes{' (dry run)' if DRY else ''}")
     mutate(updates)
 
 
