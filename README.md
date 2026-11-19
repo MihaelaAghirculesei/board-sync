@@ -18,6 +18,8 @@ CI: *Sofort*; other alerts: *Kann warten*; closed: *Erledigt* / *Erledigt – Up
 items also show up in *Offen*, *Sofort* and *Erledigt*. The next run that adds something clears
 the flag of the previous batch first; a run that adds nothing leaves it.
 
+The problem scan covers every repository I own that is not archived (forks only when mapped in `PROJEKT`); repositories not mapped there are filed under *generale*. Repositories are scanned in parallel.
+
 Superseded bot PRs (closed without merge) are skipped. *Review* is never filled in automatically.
 
 ## Setup

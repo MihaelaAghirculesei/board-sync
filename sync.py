@@ -26,6 +26,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 OWNER = "MihaelaAghirculesei"
 PROJECT_NUMBER = 2
@@ -41,7 +42,9 @@ PROJEKT = {
     "El-Pollo-Loco": "El-Pollo-Loco", "MihaelaAghirculesei": "profile", "dineos": "dineos",
     "intelligent-family-calendar": "family-calendar", "secure-notes-lab": "secure-notes-lab",
     "Tic-Tac-Toe": "Tic-Tac-Toe", "todo-api": "todo-api",
+    "github-readme-stats": "profile", "github-readme-streak-stats": "profile", "board-sync": "generale",
 }
+FALLBACK_PROJEKT = "generale"  # for repos created later and not mapped above
 
 DRY = False
 
@@ -144,53 +147,68 @@ SEV = ["low", "medium", "moderate", "high", "critical"]
 MARK = re.compile(r"<!-- board-sync:(.+?) -->")
 
 
-def scan_problems():
-    """Return (findings, scanned). findings maps key -> draft spec; scanned holds the
-    "kind:repo" prefixes that were read successfully (only those may be auto-closed)."""
+def scan_repo(repo):
+    """Open problems of one repository: (findings, scanned prefixes)."""
     findings, scanned = {}, set()
-    for repo, proj in PROJEKT.items():
-        meta = rest(f"repos/{OWNER}/{repo}")
-        if not meta or meta.get("archived"):
+    meta = rest(f"repos/{OWNER}/{repo}")
+    if not meta or meta.get("archived"):
+        return findings, scanned
+    proj = PROJEKT.get(repo, FALLBACK_PROJEKT)
+    base = f"https://github.com/{OWNER}/{repo}"
+    branch = meta["default_branch"]
+
+    def add(key, title, url, status, typ_):
+        findings[key] = {"repo": repo, "title": f"[{proj}] {title}", "status": status, "typ": typ_,
+                         "body": f"Automatisch gefunden von board-sync.\n\n{url}\n\n<!-- board-sync:{key} -->"}
+
+    for kind, label, path, page in (("dependabot", "Dependabot", "dependabot/alerts", "dependabot"),
+                                    ("codescan", "Code scanning", "code-scanning/alerts", "code-scanning")):
+        alerts = rest(f"repos/{OWNER}/{repo}/{path}?state=open&per_page=100")
+        if alerts is None:
             continue
-        base = f"https://github.com/{OWNER}/{repo}"
-        branch = meta["default_branch"]
+        scanned.add(f"{kind}:{repo}")
+        if alerts:
+            sevs = [(a.get("security_advisory") or {}).get("severity")
+                    or (a.get("rule") or {}).get("security_severity_level")
+                    or (a.get("rule") or {}).get("severity") or "low" for a in alerts]
+            top = max(sevs, key=lambda v: SEV.index(v) if v in SEV else 0)
+            add(f"{kind}:{repo}", f"{label}: {len(alerts)} offene Warnung(en), höchste: {top}",
+                f"{base}/security/{page}", "Sofort" if top in ("high", "critical") else "Kann warten", "Problem")
 
-        def add(key, title, url, status, typ_):
-            findings[key] = {"repo": repo, "title": f"[{proj}] {title}", "status": status, "typ": typ_,
-                             "body": f"Automatisch gefunden von board-sync.\n\n{url}\n\n<!-- board-sync:{key} -->"}
+    runs = rest(f"repos/{OWNER}/{repo}/actions/runs?branch={branch}&status=completed&per_page=100")
+    if runs is not None:
+        scanned.add(f"ci:{repo}")
+        latest = {}
+        for run in runs["workflow_runs"]:  # newest first
+            if run["event"] != "dynamic":  # skip Dependabot's own update jobs
+                latest.setdefault(run["name"], run)
+        for name, run in latest.items():
+            if run["conclusion"] in ("failure", "timed_out", "startup_failure"):
+                add(f"ci:{repo}:{name}", f"CI rot auf {branch}: {name}", run["html_url"], "Sofort", "Incident")
 
-        for kind, label, path, page in (("dependabot", "Dependabot", "dependabot/alerts", "dependabot"),
-                                        ("codescan", "Code scanning", "code-scanning/alerts", "code-scanning")):
-            alerts = rest(f"repos/{OWNER}/{repo}/{path}?state=open&per_page=100")
-            if alerts is None:
-                continue
-            scanned.add(f"{kind}:{repo}")
-            if alerts:
-                sevs = [(a.get("security_advisory") or {}).get("severity")
-                        or (a.get("rule") or {}).get("security_severity_level")
-                        or (a.get("rule") or {}).get("severity") or "low" for a in alerts]
-                top = max(sevs, key=lambda v: SEV.index(v) if v in SEV else 0)
-                add(f"{kind}:{repo}", f"{label}: {len(alerts)} offene Warnung(en), höchste: {top}",
-                    f"{base}/security/{page}", "Sofort" if top in ("high", "critical") else "Kann warten", "Problem")
+    wfs = rest(f"repos/{OWNER}/{repo}/actions/workflows?per_page=100")
+    if wfs is not None:
+        scanned.add(f"wf:{repo}")
+        for w in wfs["workflows"]:
+            if w["state"] == "disabled_inactivity":
+                add(f"wf:{repo}:{w['name']}", f"Workflow wegen Inaktivität deaktiviert: {w['name']}",
+                    f"{base}/actions", "Kann warten", "Maintenance")
+    return findings, scanned
 
-        runs = rest(f"repos/{OWNER}/{repo}/actions/runs?branch={branch}&status=completed&per_page=100")
-        if runs is not None:
-            scanned.add(f"ci:{repo}")
-            latest = {}
-            for run in runs["workflow_runs"]:  # newest first
-                if run["event"] != "dynamic":  # skip Dependabot's own update jobs
-                    latest.setdefault(run["name"], run)
-            for name, run in latest.items():
-                if run["conclusion"] in ("failure", "timed_out", "startup_failure"):
-                    add(f"ci:{repo}:{name}", f"CI rot auf {branch}: {name}", run["html_url"], "Sofort", "Incident")
 
-        wfs = rest(f"repos/{OWNER}/{repo}/actions/workflows?per_page=100")
-        if wfs is not None:
-            scanned.add(f"wf:{repo}")
-            for w in wfs["workflows"]:
-                if w["state"] == "disabled_inactivity":
-                    add(f"wf:{repo}:{w['name']}", f"Workflow wegen Inaktivität deaktiviert: {w['name']}",
-                        f"{base}/actions", "Kann warten", "Maintenance")
+def scan_problems():
+    """Scan every owned, non-archived repository (forks only when mapped in PROJEKT), in parallel.
+    Returns (findings, scanned): findings maps key -> draft spec; scanned holds the "kind:repo"
+    prefixes that were read successfully (only those may be auto-closed)."""
+    owned = rest("user/repos?affiliation=owner&per_page=100") or []
+    repos = sorted({r["name"] for r in owned if not r["archived"] and (not r["fork"] or r["name"] in PROJEKT)})
+    if not repos:  # listing failed: fall back to the known repositories
+        repos = sorted(PROJEKT)
+    findings, scanned = {}, set()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for f, sc in pool.map(scan_repo, repos):
+            findings.update(f)
+            scanned |= sc
     return findings, scanned
 
 
@@ -214,7 +232,7 @@ def dmy(d):
 def main():
     global DRY
     ap = argparse.ArgumentParser()
-    ap.add_argument("--since", default=(dt.date.today() - dt.timedelta(days=2)).isoformat())
+    ap.add_argument("--since", default=(dt.date.today() - dt.timedelta(days=7)).isoformat())
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--skip-scan", action="store_true", help="only PRs/issues, no alert/CI scan")
     a = ap.parse_args()
@@ -316,7 +334,8 @@ def main():
                    f'body:{json.dumps(f["body"], ensure_ascii=False)}}}){{projectItem{{id}}}}' for f in fresh])
     for f, res in zip(fresh, made):
         iid = res["projectItem"]["id"]
-        vals = {"Status": f["status"], MARKER: NEW, "Typ": f["typ"], "Offen": today, "Projekt": PROJEKT[f["repo"]], "Anmerkung": problem_note(f)}
+        vals = {"Status": f["status"], MARKER: NEW, "Typ": f["typ"], "Offen": today,
+                "Projekt": PROJEKT.get(f["repo"], FALLBACK_PROJEKT), "Anmerkung": problem_note(f)}
         updates += [setv(iid, k, v) for k, v in vals.items()]
         items.append({"id": iid, "content": {"__typename": "DraftIssue", "body": f["body"]}, **vals})
     for i, f in back:

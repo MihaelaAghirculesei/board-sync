@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       since:
-        description: "Look at PRs/issues updated since (YYYY-MM-DD); default: 2 days ago"
+        description: "Look at PRs/issues updated since (YYYY-MM-DD); default: 7 days ago"
         required: false
 
 permissions:
