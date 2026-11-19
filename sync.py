@@ -42,9 +42,9 @@ PROJEKT = {
     "El-Pollo-Loco": "El-Pollo-Loco", "MihaelaAghirculesei": "profile", "dineos": "dineos",
     "intelligent-family-calendar": "family-calendar", "secure-notes-lab": "secure-notes-lab",
     "Tic-Tac-Toe": "Tic-Tac-Toe", "todo-api": "todo-api",
-    "github-readme-stats": "profile", "github-readme-streak-stats": "profile", "board-sync": "generale",
+    "github-readme-stats": "profile", "github-readme-streak-stats": "profile", "board-sync": "allgemein",
 }
-FALLBACK_PROJEKT = "generale"  # for repos created later and not mapped above
+FALLBACK_PROJEKT = "allgemein"  # for repos created later and not mapped above
 
 DRY = False
 
