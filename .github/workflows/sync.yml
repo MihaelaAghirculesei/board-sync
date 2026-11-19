@@ -2,7 +2,10 @@ name: Sync board
 
 on:
   schedule:
-    - cron: "23 * * * *" # every hour
+    # Nightly, so the board is current by 07:00 Europe/Berlin (05:00 UTC in
+    # summer). GitHub often delays scheduled runs, sometimes by hours, so three
+    # off-the-hour slots: one landing before 07:00 is enough.
+    - cron: "41 0,2,4 * * *"
   workflow_dispatch:
     inputs:
       since:
