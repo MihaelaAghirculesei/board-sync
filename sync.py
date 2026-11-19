@@ -4,12 +4,15 @@ Runs hourly from GitHub Actions. It
   1. adds PRs and issues updated since --since that are not on the board yet,
   2. fills Status, Projekt, Typ, Offen, Abgeschlossen and Anmerkung,
   3. moves closed items to "Erledigt" (bots: "Erledigt - Updates") with a closing date,
-  4. renumbers Reihenfolge (done groups newest first; open items without a number go last).
+  4. turns open problems into draft items, one per finding, and closes them once resolved:
+     Dependabot and code-scanning alerts, failing CI on the default branch, workflows
+     disabled for inactivity (each draft carries a hidden "board-sync:<key>" marker),
+  5. renumbers Reihenfolge (done groups newest first; open items without a number go last).
 
 Closed-but-unmerged PRs opened by bots (superseded Dependabot PRs) are not added.
 Review is never written: it needs a human-written text.
 
-Usage: python sync.py [--since YYYY-MM-DD] [--dry-run]
+Usage: python sync.py [--since YYYY-MM-DD] [--dry-run] [--skip-scan]
 Needs the gh CLI and a token with the `project` and `repo` scopes (GH_TOKEN).
 """
 import argparse
@@ -84,7 +87,7 @@ def load_items():
           ... on ProjectV2ItemFieldDateValue{date field{... on ProjectV2FieldCommon{name}}}
           ... on ProjectV2ItemFieldNumberValue{number field{... on ProjectV2FieldCommon{name}}}
           ... on ProjectV2ItemFieldTextValue{text field{... on ProjectV2FieldCommon{name}}}}}
-        content{__typename ... on DraftIssue{title}
+        content{__typename ... on DraftIssue{id title body}
           ... on PullRequest{id title state mergedAt closedAt author{__typename}}
           ... on Issue{id title state closedAt author{__typename}}}}}}}}"""
     items, after = [], None
@@ -121,6 +124,69 @@ def search_updated(since):
         after = page["pageInfo"]["endCursor"]
 
 
+def rest(path):
+    """GET a REST endpoint; None when the feature is off or not allowed for this repo."""
+    r = subprocess.run(["gh", "api", path], capture_output=True, text=True, encoding="utf-8")
+    if r.returncode != 0:
+        print(f"  skip {path.split('?')[0]}: {(r.stdout or r.stderr).strip()[:120]}", file=sys.stderr)
+        return None
+    return json.loads(r.stdout)
+
+
+SEV = ["low", "medium", "moderate", "high", "critical"]
+MARK = re.compile(r"<!-- board-sync:(.+?) -->")
+
+
+def scan_problems():
+    """Return (findings, scanned). findings maps key -> draft spec; scanned holds the
+    "kind:repo" prefixes that were read successfully (only those may be auto-closed)."""
+    findings, scanned = {}, set()
+    for repo, proj in PROJEKT.items():
+        meta = rest(f"repos/{OWNER}/{repo}")
+        if not meta or meta.get("archived"):
+            continue
+        base = f"https://github.com/{OWNER}/{repo}"
+        branch = meta["default_branch"]
+
+        def add(key, title, url, status, typ_):
+            findings[key] = {"repo": repo, "title": f"[{proj}] {title}", "status": status, "typ": typ_,
+                             "body": f"Automatisch gefunden von board-sync.\n\n{url}\n\n<!-- board-sync:{key} -->"}
+
+        for kind, label, path, page in (("dependabot", "Dependabot", "dependabot/alerts", "dependabot"),
+                                        ("codescan", "Code scanning", "code-scanning/alerts", "code-scanning")):
+            alerts = rest(f"repos/{OWNER}/{repo}/{path}?state=open&per_page=100")
+            if alerts is None:
+                continue
+            scanned.add(f"{kind}:{repo}")
+            if alerts:
+                sevs = [(a.get("security_advisory") or {}).get("severity")
+                        or (a.get("rule") or {}).get("security_severity_level")
+                        or (a.get("rule") or {}).get("severity") or "low" for a in alerts]
+                top = max(sevs, key=lambda v: SEV.index(v) if v in SEV else 0)
+                add(f"{kind}:{repo}", f"{label}: {len(alerts)} offene Warnung(en), höchste: {top}",
+                    f"{base}/security/{page}", "Sofort" if top in ("high", "critical") else "Kann warten", "Problem")
+
+        runs = rest(f"repos/{OWNER}/{repo}/actions/runs?branch={branch}&status=completed&per_page=100")
+        if runs is not None:
+            scanned.add(f"ci:{repo}")
+            latest = {}
+            for run in runs["workflow_runs"]:  # newest first
+                if run["event"] != "dynamic":  # skip Dependabot's own update jobs
+                    latest.setdefault(run["name"], run)
+            for name, run in latest.items():
+                if run["conclusion"] in ("failure", "timed_out", "startup_failure"):
+                    add(f"ci:{repo}:{name}", f"CI rot auf {branch}: {name}", run["html_url"], "Sofort", "Incident")
+
+        wfs = rest(f"repos/{OWNER}/{repo}/actions/workflows?per_page=100")
+        if wfs is not None:
+            scanned.add(f"wf:{repo}")
+            for w in wfs["workflows"]:
+                if w["state"] == "disabled_inactivity":
+                    add(f"wf:{repo}:{w['name']}", f"Workflow wegen Inaktivität deaktiviert: {w['name']}",
+                        f"{base}/actions", "Kann warten", "Maintenance")
+    return findings, scanned
+
+
 def typ(title, bot):
     t = title.lower()
     if bot or re.match(r"(chore|ci|build|test)[(:!]", t) or t.startswith(("upgrade", "bump")):
@@ -143,6 +209,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--since", default=(dt.date.today() - dt.timedelta(days=2)).isoformat())
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--skip-scan", action="store_true", help="only PRs/issues, no alert/CI scan")
     a = ap.parse_args()
     DRY = a.dry_run
     today = dt.date.today().isoformat()
@@ -220,7 +287,50 @@ def main():
             updates.append(setv(i["id"], "Abgeschlossen", d))
             i["Abgeschlossen"] = d
 
-    # 4. renumber
+    # 4. open problems as draft items
+    if not a.skip_scan:
+        findings, scanned = scan_problems()
+        drafts = {}
+        for i in items:
+            m = MARK.search(i["content"].get("body") or "")
+            if i["content"].get("__typename") == "DraftIssue" and m:
+                drafts[m.group(1)] = i
+        note = f"Aperto – da sistemare (trovato automaticamente) – Responsabile: Mihaela – {dmy(today)}"
+        fresh = []
+        for key, f in findings.items():
+            i = drafts.get(key)
+            if i is None:
+                print(f"NEW  {f['status']}: {f['title'][:80]}")
+                fresh.append(f)
+                continue
+            if (i.get("Status") or "").startswith("Erledigt"):
+                print(f"BACK {f['status']}: {f['title'][:80]}")
+                updates += [setv(i["id"], "Status", f["status"]), setv(i["id"], "Offen", today),
+                            setv(i["id"], "Anmerkung", note),
+                            f'clearProjectV2ItemFieldValue(input:{{projectId:"{pid}",itemId:"{i["id"]}",'
+                            f'fieldId:"{fields["Abgeschlossen"]["id"]}"}}){{clientMutationId}}']
+                i.update(Status=f["status"], Abgeschlossen=None, Reihenfolge=None)
+            if i["content"]["title"] != f["title"]:
+                updates.append(f'updateProjectV2DraftIssue(input:{{draftIssueId:"{i["content"]["id"]}",'
+                               f'title:{json.dumps(f["title"], ensure_ascii=False)}}}){{clientMutationId}}')
+        made = mutate([f'addProjectV2DraftIssue(input:{{projectId:"{pid}",title:{json.dumps(f["title"], ensure_ascii=False)},'
+                       f'body:{json.dumps(f["body"], ensure_ascii=False)}}}){{projectItem{{id}}}}' for f in fresh])
+        for f, res in zip(fresh, made):
+            iid = res["projectItem"]["id"]
+            vals = {"Status": f["status"], "Typ": f["typ"], "Offen": today, "Projekt": PROJEKT[f["repo"]],
+                    "Anmerkung": note}
+            updates += [setv(iid, k, v) for k, v in vals.items()]
+            items.append({"id": iid, "content": {}, **vals})
+        for key, i in drafts.items():
+            prefix = ":".join(key.split(":")[:2])
+            if key in findings or prefix not in scanned or (i.get("Status") or "").startswith("Erledigt"):
+                continue
+            print(f"DONE resolved: {i['content']['title'][:70]}")
+            updates += [setv(i["id"], "Status", DONE), setv(i["id"], "Abgeschlossen", today),
+                        setv(i["id"], "Anmerkung", f"Fatto – risolto (verificato automaticamente) – nessuna dipendenza – {dmy(today)}")]
+            i.update(Status=DONE, Abgeschlossen=today)
+
+    # 5. renumber
     groups = {}
     for i in items:
         groups.setdefault(i.get("Status"), []).append(i)
