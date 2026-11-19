@@ -2,10 +2,14 @@ name: Sync board
 
 on:
   schedule:
-    # Nightly, so the board is current by 07:00 Europe/Berlin (05:00 UTC in
-    # summer). GitHub often delays scheduled runs, sometimes by hours, so three
-    # off-the-hour slots: one landing before 07:00 is enough.
-    - cron: "41 0,2,4 * * *"
+    # The board should be current by 07:00 Europe/Berlin. GitHub starts this
+    # account's scheduled runs 6-8 hours late and skips some days, so the main
+    # slot is in the evening (it still lands before 07:00 after such a delay)
+    # and a second one at ~04:00 Berlin catches the nights GitHub is punctual
+    # or drops the first. Off the hour on purpose: top-of-hour slots get
+    # dropped more often. Cron is UTC, so both shift by an hour in summer.
+    - cron: "41 18 * * *"
+    - cron: "7 3 * * *"
   workflow_dispatch:
     inputs:
       since:
