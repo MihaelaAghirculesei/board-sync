@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - name: Sync project "Lavoro"
+      - name: Sync project "Arbeit"
         env:
           GH_TOKEN: ${{ secrets.BOARD_TOKEN }}
           SINCE: ${{ inputs.since }}

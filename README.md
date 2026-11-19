@@ -1,6 +1,6 @@
 # board-sync
 
-Keeps the GitHub Project **Lavoro** (users/MihaelaAghirculesei/projects/2) in sync with my repositories, every evening and again at about 04:00 (so it is current by 07:00), or on demand via *Run workflow*:
+Keeps the GitHub Project **Arbeit** (users/MihaelaAghirculesei/projects/2) in sync with my repositories, every evening and again at about 04:00 (so it is current by 07:00), or on demand via *Run workflow*:
 
 - adds PRs and issues that are not on the board yet,
 - adds one draft item per open problem and closes it once it is gone:

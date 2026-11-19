@@ -1,6 +1,6 @@
-"""Keep GitHub Project 2 "Lavoro" in sync with the owner's repositories.
+"""Keep GitHub Project 2 "Arbeit" in sync with the owner's repositories.
 
-Runs nightly from GitHub Actions (or by hand: Actions -> Sync board -> Run workflow). It
+Runs twice a day from GitHub Actions (or by hand: Actions -> Sync board -> Run workflow). It
   1. finds what is new: PRs and issues updated since --since that are not on the board yet,
      and open problems (Dependabot and code-scanning alerts, failing CI on the default
      branch, workflows disabled for inactivity), one draft per problem, each carrying a
