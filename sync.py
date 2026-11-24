@@ -1,7 +1,8 @@
 """Keep GitHub Project 2 "Arbeit" in sync with the owner's repositories.
 
-Runs twice a day from GitHub Actions (or by hand: Actions -> Sync board -> Run workflow). It
-  1. finds what is new: PRs and issues updated since --since that are not on the board yet,
+Runs every two hours during the day and once at night from GitHub Actions (or by hand: Actions -> Sync board -> Run workflow). It
+  1. finds what is new: every open PR and issue, and those updated since --since, that is not
+     on the board yet,
      and open problems (Dependabot and code-scanning alerts, failing CI on the default
      branch, workflows disabled for inactivity), one draft per problem, each carrying a
      hidden "board-sync:<key>" marker,
@@ -115,7 +116,19 @@ def load_items():
         after = page["pageInfo"]["endCursor"]
 
 
-def search_updated(since):
+def search_items(since):
+    """Every open PR/issue, whatever its age, plus everything updated since `since`.
+
+    Open items are fetched without a date filter so nothing open can stay off the board
+    because a run was late, skipped, or the item was not touched for a while."""
+    found = {}
+    for query in (f"user:{OWNER} is:open", f"user:{OWNER} updated:>={since}"):
+        for n in search(query):
+            found.setdefault(n["id"], n)
+    return list(found.values())
+
+
+def search(query):
     q = """query($q:String!,$after:String){search(query:$q,type:ISSUE,first:100,after:$after){
       pageInfo{hasNextPage endCursor} nodes{__typename
         ... on PullRequest{id number title state createdAt mergedAt closedAt author{__typename} repository{name isArchived}
@@ -124,7 +137,7 @@ def search_updated(since):
           projectItems(first:20,includeArchived:true){nodes{project{number}}}}}}}"""
     found, after = [], None
     while True:
-        kw = {"q": f"user:{OWNER} updated:>={since}"}
+        kw = {"q": query}
         if after:
             kw["after"] = after
         page = gql(q, **kw)["search"]
@@ -276,7 +289,7 @@ def main():
 
     # 1. collect arrivals: PRs/issues not on the board yet ...
     new = []
-    for n in search_updated(a.since):
+    for n in search_items(a.since):
         # the board's item listing sometimes leaves items out, so also ask the PR/issue itself
         if n["id"] in on_board or any(p["project"]["number"] == PROJECT_NUMBER for p in n["projectItems"]["nodes"]):
             continue

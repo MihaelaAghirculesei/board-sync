@@ -1,8 +1,9 @@
 # board-sync
 
-Keeps the GitHub Project **Arbeit** (users/MihaelaAghirculesei/projects/2) in sync with my repositories, every evening and again at about 04:00 (so it is current by 07:00), or on demand via *Run workflow*:
+Keeps the GitHub Project **Arbeit** (users/MihaelaAghirculesei/projects/2) in sync with my repositories every two hours during the day (05:41–21:41 Berlin) and once at night, or on demand via *Run workflow*:
 
-- adds PRs and issues that are not on the board yet,
+- adds PRs and issues that are not on the board yet: every open one, whatever its age, and
+  everything closed in the last 7 days,
 - adds one draft item per open problem and closes it once it is gone:
   Dependabot and code-scanning alerts, failing CI on the default branch,
   workflows disabled for inactivity,

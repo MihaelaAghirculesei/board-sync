@@ -2,14 +2,13 @@ name: Sync board
 
 on:
   schedule:
-    # The board should be current by 07:00 Europe/Berlin. GitHub starts this
-    # account's scheduled runs 6-8 hours late and skips some days, so the main
-    # slot is in the evening (it still lands before 07:00 after such a delay)
-    # and a second one at ~04:00 Berlin catches the nights GitHub is punctual
-    # or drops the first. Off the hour on purpose: top-of-hour slots get
-    # dropped more often. Cron is UTC, so both shift by an hour in summer.
-    - cron: "41 18 * * *"
-    - cron: "7 3 * * *"
+    # Every two hours from about 05:41 to 21:41 Berlin, plus one night run.
+    # GitHub starts this account's scheduled runs hours late and drops some,
+    # so a twice-a-day schedule left new PRs off the board for up to a day.
+    # A run with nothing to do takes about a minute. Off the hour on purpose:
+    # top-of-hour slots get dropped more often. Cron is UTC.
+    - cron: "41 4-20/2 * * *"
+    - cron: "7 1 * * *"
   workflow_dispatch:
     inputs:
       since:
