@@ -36,8 +36,8 @@ OPEN_STATUSES = ["Sofort", "In Arbeit", "Kann warten", "Blockiert"]
 
 PROJEKT = {
     "alina-moments-photography-2026": "alina", "bfsg-scanner": "bfsg-scanner",
-    "birthday-reminder-pro": "birthday-reminder", "chargehub-csms": "chargehub",
-    "ChargeHub": "ChargeHub-nuxt", "join-kanban-board": "join-kanban", "n8n-probe": "n8n-probe",
+    "birthday-reminder-pro": "birthday-reminder", "chargehub-csms": "chargehub-csms",
+    "ChargeHub": "ChargeHub", "join-kanban-board": "join-kanban", "n8n-probe": "n8n-probe",
     "normeon-german-technical-rag": "normeon", "Pokedex": "Pokedex", "Portfolio": "Portfolio",
     "El-Pollo-Loco": "El-Pollo-Loco", "MihaelaAghirculesei": "profile", "dineos": "dineos",
     "intelligent-family-calendar": "family-calendar", "secure-notes-lab": "secure-notes-lab",
