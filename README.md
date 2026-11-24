@@ -2,14 +2,17 @@
 
 Keeps the GitHub Project **Arbeit** (users/MihaelaAghirculesei/projects/2) in sync with my repositories every two hours during the day (05:41–21:41 Berlin) and once at night, or on demand via *Run workflow*:
 
-- adds PRs and issues that are not on the board yet: every open one, whatever its age, and
-  everything closed in the last 7 days,
+- adds PRs and issues that are not on the board yet: every open one, whatever its age (read
+  from each repository, because the search index lags behind), and everything closed in the
+  last 7 days,
 - adds one draft item per open problem and closes it once it is gone:
   Dependabot and code-scanning alerts, failing CI on the default branch,
   workflows disabled for inactivity,
 - fills Projekt, Typ, Offen, Abgeschlossen and Anmerkung,
 - moves closed items to *Erledigt* (bots: *Erledigt – Updates*) with the closing date,
-- renumbers *Reihenfolge* (done groups newest first).
+- renumbers *Reihenfolge* (done groups newest first),
+- checks at the end that every open PR and issue is on the board; if one is missing the run
+  fails, so GitHub sends a failed-workflow email.
 
 ### What is new
 

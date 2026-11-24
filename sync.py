@@ -12,7 +12,8 @@ Runs every two hours during the day and once at night from GitHub Actions (or by
   3. fills Projekt, Typ, Offen, Abgeschlossen and Anmerkung,
   4. moves closed items to "Erledigt" (bots: "Erledigt - Updates") and closes problem
      drafts once the problem is gone,
-  5. renumbers Reihenfolge (done groups newest first; open items without a number go last).
+  5. renumbers Reihenfolge (done groups newest first; open items without a number go last),
+  6. checks that every open PR and issue is on the board and fails the run if one is not.
 
 Closed-but-unmerged PRs opened by bots (superseded Dependabot PRs) are not added.
 Review is never written: it needs a human-written text.
@@ -116,15 +117,36 @@ def load_items():
         after = page["pageInfo"]["endCursor"]
 
 
-def search_items(since):
-    """Every open PR/issue, whatever its age, plus everything updated since `since`.
+NODE = """id number title state createdAt mergedAt closedAt author{__typename} repository{name isArchived}
+          projectItems(first:20,includeArchived:true){nodes{project{number}}}"""
 
-    Open items are fetched without a date filter so nothing open can stay off the board
-    because a run was late, skipped, or the item was not touched for a while."""
+
+def owned_repos():
+    """Owned, non-archived repositories (forks only when mapped in PROJEKT)."""
+    owned = rest("user/repos?affiliation=owner&per_page=100") or []
+    repos = sorted({r["name"] for r in owned if not r["archived"] and (not r["fork"] or r["name"] in PROJEKT)})
+    return repos or sorted(PROJEKT)  # listing failed: fall back to the known repositories
+
+
+def open_in_repo(repo):
+    """Every open PR and issue of one repository, read from the repository itself: the search
+    index can lag behind by hours, so search alone misses items opened shortly before a run."""
+    q = """query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
+      pullRequests(states:OPEN,first:100){nodes{__typename """ + NODE + """}}
+      issues(states:OPEN,first:100){nodes{__typename """ + NODE.replace(" mergedAt", "") + """}}}}"""
+    r = gql(q, owner=OWNER, name=repo)["repository"]
+    return r["pullRequests"]["nodes"] + r["issues"]["nodes"]
+
+
+def search_items(since, repos):
+    """Every open PR/issue, whatever its age, plus everything updated since `since`."""
     found = {}
-    for query in (f"user:{OWNER} is:open", f"user:{OWNER} updated:>={since}"):
-        for n in search(query):
-            found.setdefault(n["id"], n)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for nodes in pool.map(open_in_repo, repos):
+            for n in nodes:
+                found.setdefault(n["id"], n)
+    for n in search(f"user:{OWNER} updated:>={since}"):
+        found.setdefault(n["id"], n)
     return list(found.values())
 
 
@@ -209,14 +231,10 @@ def scan_repo(repo):
     return findings, scanned
 
 
-def scan_problems():
+def scan_problems(repos):
     """Scan every owned, non-archived repository (forks only when mapped in PROJEKT), in parallel.
     Returns (findings, scanned): findings maps key -> draft spec; scanned holds the "kind:repo"
     prefixes that were read successfully (only those may be auto-closed)."""
-    owned = rest("user/repos?affiliation=owner&per_page=100") or []
-    repos = sorted({r["name"] for r in owned if not r["archived"] and (not r["fork"] or r["name"] in PROJEKT)})
-    if not repos:  # listing failed: fall back to the known repositories
-        repos = sorted(PROJEKT)
     findings, scanned = {}, set()
     with ThreadPoolExecutor(max_workers=8) as pool:
         for f, sc in pool.map(scan_repo, repos):
@@ -280,7 +298,8 @@ def main():
     items = load_items()
     on_board = {i["content"].get("id") for i in items}
     updates = []
-    findings, scanned = ({}, set()) if a.skip_scan else scan_problems()
+    repos = owned_repos()
+    findings, scanned = ({}, set()) if a.skip_scan else scan_problems(repos)
     drafts = {}
     for i in items:
         m = MARK.search(i["content"].get("body") or "")
@@ -289,7 +308,7 @@ def main():
 
     # 1. collect arrivals: PRs/issues not on the board yet ...
     new = []
-    for n in search_items(a.since):
+    for n in search_items(a.since, repos):
         # the board's item listing sometimes leaves items out, so also ask the PR/issue itself
         if n["id"] in on_board or any(p["project"]["number"] == PROJECT_NUMBER for p in n["projectItems"]["nodes"]):
             continue
@@ -402,6 +421,21 @@ def main():
 
     print(f"{len(new) + len(fresh) + len(back)} new, {len(updates)} field writes{' (dry run)' if DRY else ''}")
     mutate(updates)
+    if not DRY:
+        verify(repos)
+
+
+def verify(repos):
+    """Fail the run (GitHub then mails the owner) if any open PR/issue is still not on the board."""
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        nodes = [n for ns in pool.map(open_in_repo, repos) for n in ns]
+    missing = [n for n in nodes
+               if not any(p["project"]["number"] == PROJECT_NUMBER for p in n["projectItems"]["nodes"])]
+    for n in missing:
+        print(f"MISSING {n['repository']['name']}#{n['number']}: {n['title'][:70]}", file=sys.stderr)
+    if missing:
+        raise SystemExit(f"{len(missing)} open PR(s)/issue(s) are still not on the board")
+    print(f"verified: all {len(nodes)} open PRs/issues are on the board")
 
 
 if __name__ == "__main__":
