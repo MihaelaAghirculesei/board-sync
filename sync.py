@@ -295,6 +295,7 @@ def main():
     def is_bot(c):
         return bool(c.get("author")) and c["author"]["__typename"] == "Bot"
 
+    started = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     items = load_items()
     on_board = {i["content"].get("id") for i in items}
     updates = []
@@ -422,15 +423,18 @@ def main():
     print(f"{len(new) + len(fresh) + len(back)} new, {len(updates)} field writes{' (dry run)' if DRY else ''}")
     mutate(updates)
     if not DRY:
-        verify(repos)
+        verify(repos, started)
 
 
-def verify(repos):
-    """Fail the run (GitHub then mails the owner) if any open PR/issue is still not on the board."""
+def verify(repos, started):
+    """Fail the run (GitHub then mails the owner) if any open PR/issue is still not on the board.
+
+    Items opened after the run started were not in its listing; the next run adds them.
+    """
     with ThreadPoolExecutor(max_workers=8) as pool:
         nodes = [n for ns in pool.map(open_in_repo, repos) for n in ns]
-    missing = [n for n in nodes
-               if not any(p["project"]["number"] == PROJECT_NUMBER for p in n["projectItems"]["nodes"])]
+    missing = [n for n in nodes if n["createdAt"] < started
+               and not any(p["project"]["number"] == PROJECT_NUMBER for p in n["projectItems"]["nodes"])]
     for n in missing:
         print(f"MISSING {n['repository']['name']}#{n['number']}: {n['title'][:70]}", file=sys.stderr)
     if missing:
