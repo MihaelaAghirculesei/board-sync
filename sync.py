@@ -43,7 +43,7 @@ PROJEKT = {
     "normeon-german-technical-rag": "normeon", "Pokedex": "Pokedex", "Portfolio": "Portfolio",
     "El-Pollo-Loco": "El-Pollo-Loco", "MihaelaAghirculesei": "profile", "dineos": "dineos",
     "intelligent-family-calendar": "family-calendar", "secure-notes-lab": "secure-notes-lab",
-    "Tic-Tac-Toe": "Tic-Tac-Toe", "todo-api": "todo-api",
+    "Tic-Tac-Toe": "Tic-Tac-Toe", "todo-api": "todo-api", "support-agent-lab": "support-agent-lab",
     "github-readme-stats": "profile", "github-readme-streak-stats": "profile", "board-sync": "allgemein",
 }
 FALLBACK_PROJEKT = "allgemein"  # for repos created later and not mapped above
