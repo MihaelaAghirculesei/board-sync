@@ -26,6 +26,12 @@ The problem scan covers every repository I own that is not archived (forks only 
 
 Superseded bot PRs (closed without merge) are skipped. *Review* is never filled in automatically.
 
+### Logs
+
+On GitHub Actions the run logs counts only ("12 new, 340 field writes"), never item titles,
+repository paths or API errors: the logs of a public repository are public, and the board also
+tracks private repositories. Run it locally to see every line.
+
 ## Setup
 
 Secret `BOARD_TOKEN`: classic personal access token with the `project` and `repo` scopes

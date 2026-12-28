@@ -24,6 +24,7 @@ Needs the gh CLI and a token with the `project` and `repo` scopes (GH_TOKEN).
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import subprocess
 import sys
@@ -49,6 +50,15 @@ PROJEKT = {
 FALLBACK_PROJEKT = "allgemein"  # for repos created later and not mapped above
 
 DRY = False
+# Actions logs of a public repository are public, and the board also tracks private
+# repositories: on GitHub Actions, log counts only, never titles, repo paths or API errors.
+PUBLIC_LOG = os.environ.get("GITHUB_ACTIONS") == "true"
+
+
+def detail(msg, err=False):
+    """Print a line that names an item; skipped in public Actions logs."""
+    if not PUBLIC_LOG:
+        print(msg, file=sys.stderr if err else sys.stdout)
 
 
 def gql(query, **variables):
@@ -64,9 +74,9 @@ def gql(query, **variables):
             err = json.dumps(out["errors"])[:500]
         else:
             err = r.stderr.strip()[:500]
-        print(f"  retry {attempt + 1}: {err}", file=sys.stderr)
+        print(f"  retry {attempt + 1}" + ("" if PUBLIC_LOG else f": {err}"), file=sys.stderr)
         time.sleep(5 * (attempt + 1))
-    raise SystemExit(f"GraphQL failed: {err}")
+    raise SystemExit("GraphQL failed" + (" (details hidden in public logs: run locally)" if PUBLIC_LOG else f": {err}"))
 
 
 def mutate(parts):
@@ -173,7 +183,7 @@ def rest(path):
     """GET a REST endpoint; None when the feature is off or not allowed for this repo."""
     r = subprocess.run(["gh", "api", path], capture_output=True, text=True, encoding="utf-8")
     if r.returncode != 0:
-        print(f"  skip {path.split('?')[0]}: {(r.stdout or r.stderr).strip()[:120]}", file=sys.stderr)
+        detail(f"  skip {path.split('?')[0]}: {(r.stdout or r.stderr).strip()[:120]}", err=True)
         return None
     return json.loads(r.stdout)
 
@@ -330,7 +340,7 @@ def main():
         else:
             vals.update(Status="Kann warten", Anmerkung=f"Nuovo – da valutare (aggiunto automaticamente) – Responsabile: Mihaela – {dmy(today)}")
         new.append((n, vals))
-        print(f"ADD  {repo}#{n['number']}: {n['title'][:70]}")
+        detail(f"ADD  {repo}#{n['number']}: {n['title'][:70]}")
 
     # ... and problems that are new or came back
     def problem_note(f):
@@ -341,10 +351,10 @@ def main():
     for key, f in findings.items():
         i = drafts.get(key)
         if i is None:
-            print(f"NEW  {f['title'][:80]}")
+            detail(f"NEW  {f['title'][:80]}")
             fresh.append(f)
         elif (i.get("Status") or "").startswith("Erledigt"):
-            print(f"BACK {f['title'][:80]}")
+            detail(f"BACK {f['title'][:80]}")
             back.append((i, f))
         if i is not None and i["content"]["title"] != f["title"]:
             updates.append(f'updateProjectV2DraftIssue(input:{{draftIssueId:"{i["content"]["id"]}",'
@@ -387,7 +397,7 @@ def main():
         want = DONE_BOT if is_bot(c) else DONE
         d = (c.get("mergedAt") or c["closedAt"])[:10]
         if i.get("Status") != want:
-            print(f"MOVE {i.get('Status')!r} -> {want}: {c['title'][:70]}")
+            detail(f"MOVE {i.get('Status')!r} -> {want}: {c['title'][:70]}")
             updates.append(setv(i["id"], "Status", want))
             i["Status"] = want
         if not i.get("Abgeschlossen"):
@@ -399,7 +409,7 @@ def main():
         prefix = ":".join(key.split(":")[:2])
         if key in findings or prefix not in scanned or i.get("Abgeschlossen") or (i.get("Status") or "").startswith("Erledigt"):
             continue
-        print(f"DONE resolved: {i['content']['title'][:70]}")
+        detail(f"DONE resolved: {i['content']['title'][:70]}")
         updates += [setv(i["id"], "Status", DONE), setv(i["id"], "Abgeschlossen", today),
                     setv(i["id"], "Anmerkung", f"Fatto – risolto (verificato automaticamente) – nessuna dipendenza – {dmy(today)}")]
         i.update(Status=DONE, Abgeschlossen=today)
@@ -436,7 +446,7 @@ def verify(repos, started):
     missing = [n for n in nodes if n["createdAt"] < started
                and not any(p["project"]["number"] == PROJECT_NUMBER for p in n["projectItems"]["nodes"])]
     for n in missing:
-        print(f"MISSING {n['repository']['name']}#{n['number']}: {n['title'][:70]}", file=sys.stderr)
+        detail(f"MISSING {n['repository']['name']}#{n['number']}: {n['title'][:70]}", err=True)
     if missing:
         raise SystemExit(f"{len(missing)} open PR(s)/issue(s) are still not on the board")
     print(f"verified: all {len(nodes)} open PRs/issues are on the board")
